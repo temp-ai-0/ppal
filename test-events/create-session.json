@@ -1,0 +1,19 @@
+{
+  "httpMethod": "POST",
+  "path": "/sessions",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "queryStringParameters": null,
+  "body": "{\"user_id\": \"test-user-123\", \"image_url\": \"s3://test-bucket/test-image.jpg\"}",
+  "requestContext": {
+    "httpMethod": "POST",
+    "requestId": "test-request-id",
+    "path": "/sessions",
+    "stage": "test",
+    "resourcePath": "/sessions",
+    "accountId": "123456789012",
+    "apiId": "test-api-id"
+  },
+  "isBase64Encoded": false
+}

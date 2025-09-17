@@ -1,0 +1,19 @@
+{
+  "httpMethod": "GET",
+  "path": "/health",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "queryStringParameters": null,
+  "body": null,
+  "requestContext": {
+    "httpMethod": "GET",
+    "requestId": "test-request-id",
+    "path": "/health",
+    "stage": "test",
+    "resourcePath": "/health",
+    "accountId": "123456789012",
+    "apiId": "test-api-id"
+  },
+  "isBase64Encoded": false
+}

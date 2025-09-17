@@ -1,0 +1,83 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: PantryPal Serverless Monolith - POC for VLM-powered pantry detection using Magnum
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: python3.9
+
+Resources:
+  # S3 Bucket for storing uploaded images
+  ImageStorageBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-image-storage"
+      CorsConfiguration:
+        CorsRules:
+          - AllowedHeaders:
+              - "*"
+            AllowedMethods:
+              - GET
+              - PUT
+              - POST
+            AllowedOrigins:
+              - "*"
+            MaxAge: 3000
+
+  # DynamoDB table for IngestionSessions - minimal setup for POC
+  IngestionSessionTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "${AWS::StackName}-ingestion-sessions"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: session_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: session_id
+          KeyType: HASH
+
+  # Main Lambda function using Magnum
+  PantryPalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-api"
+      CodeUri: src/
+      Handler: app.handler
+      Timeout: 900  # 15 minutes for processing
+      MemorySize: 1024
+      Environment:
+        Variables:
+          INGESTION_SESSION_TABLE: !Ref IngestionSessionTable
+          IMAGE_STORAGE_BUCKET: !Ref ImageStorageBucket
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref IngestionSessionTable
+        - S3CrudPolicy:
+            BucketName: !Ref ImageStorageBucket
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+        RootEvent:
+          Type: Api
+          Properties:
+            Path: /
+            Method: ANY
+
+Outputs:
+  PantryPalApi:
+    Description: "API Gateway endpoint URL for PantryPal"
+    Value: !Sub "https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/"
+    
+  ImageStorageBucket:
+    Description: "S3 bucket for image storage"
+    Value: !Ref ImageStorageBucket
+    
+  IngestionSessionTable:
+    Description: "DynamoDB table for ingestion sessions"
+    Value: !Ref IngestionSessionTable
