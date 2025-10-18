@@ -2,6 +2,17 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: PantryPal Serverless Monolith - POC for VLM-powered pantry detection using Magnum
 
+Parameters:
+  OpenAISecretName:
+    Type: String
+    Default: pantrypal/openai-api-key
+    Description: Name of the AWS Secrets Manager secret containing the OpenAI API key
+  
+  USDASecretName:
+    Type: String
+    Default: pantrypal/fdc_secret
+    Description: Name of the AWS Secrets Manager secret containing the USDA FoodData Central API key
+
 Globals:
   Function:
     Timeout: 30
@@ -52,11 +63,21 @@ Resources:
         Variables:
           INGESTION_SESSION_TABLE: !Ref IngestionSessionTable
           IMAGE_STORAGE_BUCKET: !Ref ImageStorageBucket
+          OPENAI_SECRET_NAME: !Ref OpenAISecretName
+          USDA_SECRET_NAME: !Ref USDASecretName
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref IngestionSessionTable
         - S3CrudPolicy:
             BucketName: !Ref ImageStorageBucket
+        - Statement:
+            - Sid: SecretsManagerGetSecret
+              Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: 
+                - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${OpenAISecretName}*"
+                - !Sub "arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${USDASecretName}*"
       Events:
         ApiEvent:
           Type: Api

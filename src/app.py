@@ -267,10 +267,18 @@ def start_background_processing(session_id: str, image_url: str):
         logger.info(f"Starting vision analysis for session: {session_id}")
         session_manager.update_session_status(session_id, "detecting")
         
-        detected_items = vision_service.analyze_image(image_url)
+        # Extract S3 key from image URL if needed
+        s3_key = image_url.split('/')[-1] if '/' in image_url else image_url
+        
+        # Use new get_items_from_image method with DynamoDB-compatible data
+        detected_items_models = vision_service.get_items_from_image(s3_key)
+        
+        # Convert to DynamoDB-compatible format
+        detected_items = [item.to_dynamodb_dict() for item in detected_items_models]
+        
         logger.info(f"Vision analysis complete. Detected {len(detected_items)} items for session: {session_id}")
         
-        # Update session with detected items
+        # Update session with detected items (now DynamoDB-compatible)
         session_manager.update_session_detected_items(session_id, detected_items)
         
         # Step 2: Match products
@@ -279,7 +287,10 @@ def start_background_processing(session_id: str, image_url: str):
         
         total_matches = 0
         for item in detected_items:
-            candidates = product_matcher.find_candidates(item["raw_text"])
+            # Use new USDA API integration
+            candidate_objects = product_matcher.find_product_candidates(item["raw_text"])
+            # Convert MatchedCandidate objects to dict format for storage
+            candidates = [candidate.to_dict() for candidate in candidate_objects]
             item["matched_candidates"] = candidates
             item["status"] = "confirmed" if candidates else "unmatched"
             total_matches += len(candidates)

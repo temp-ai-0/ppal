@@ -1,6 +1,5 @@
 # PantryPal - Serverless Monolith POC
-
-A production-ready serverless backend for the PantryPal iOS app that uses computer vision to detect and catalog pantry items from photos.
+A production-ready serverless backend for the PantryPal iOS app that uses computer vision to detect and catalog pantry items from photos. **Status: Fully Operational** with real OpenAI GPT-5 and USDA API integration.
 
 ## Architecture
 
@@ -8,13 +7,13 @@ This is a **"serverless monolith"** - a single AWS Lambda function using **AWS L
 
 ### Core Components
 
-- **AWS Lambda Powertools**: Native logging, metrics, tracing, and event handling
+- **AWS Lambda Powertools**: Native logging, metrics, tracing, and event handling (Python 3.9)
 - **APIGatewayRestResolver**: Efficient routing with automatic response formatting
 - **Pydantic Validation**: Request/response validation integrated with Lambda parser
-- **DynamoDB**: Stores `IngestionSession` records tracking detection workflows  
-- **S3**: Stores uploaded images with presigned URL support
-- **Vision Service**: Mock VLM integration (ready for real API)
-- **Product Matcher**: Intelligent product matching with confidence scoring
+- **DynamoDB**: Stores `IngestionSession` records with automatic Decimal conversion for floats
+- **S3**: Stores uploaded images with presigned URL support and CORS configuration
+- **Vision Service**: **OpenAI GPT-5** integration with intelligent fallback to mock data
+- **Product Matcher**: **USDA FoodData Central API** integration with confidence scoring
 
 ## Workflow
 

@@ -1,12 +1,46 @@
 import re
 import uuid
-from typing import List, Dict, Any, Tuple
+import os
+import json
+from typing import List, Dict, Any, Tuple, Optional
 from difflib import SequenceMatcher
+
+import requests
+import boto3
+from aws_lambda_powertools import Logger
+
+logger = Logger()
+
+class MatchedCandidate:
+    """Data structure for product matching candidates"""
+    def __init__(self, product_id: str, name: str, brand: str, category: str, 
+                 size: Optional[str], confidence: float, source: str = "usda"):
+        self.product_id = product_id
+        self.name = name
+        self.brand = brand
+        self.category = category
+        self.size = size
+        self.confidence = confidence
+        self.source = source
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "product_id": self.product_id,
+            "name": self.name,
+            "brand": self.brand,
+            "category": self.category,
+            "size": self.size,
+            "confidence": self.confidence,
+            "source": self.source
+        }
 
 class ProductMatcher:
     def __init__(self):
-        # Mock product database for POC
-        # In production, this would connect to a real product database/API
+        # USDA FoodData Central API configuration
+        self.usda_api_key = self._get_usda_api_key()
+        self.usda_base_url = "https://api.nal.usda.gov/fdc/v1"
+        
+        # Mock product database for fallback
         self.mock_products = self._initialize_mock_products()
         
     def _initialize_mock_products(self) -> List[Dict[str, Any]]:
@@ -74,6 +108,36 @@ class ProductMatcher:
             }
         ]
     
+    def find_product_candidates(self, detected_text: str, max_candidates: int = 3) -> List[MatchedCandidate]:
+        """
+        Find product candidates using USDA FoodData Central API
+        
+        Args:
+            detected_text: Raw text from vision service
+            max_candidates: Maximum number of candidates to return
+            
+        Returns:
+            List of MatchedCandidate objects
+        """
+        try:
+            logger.info(f"Searching USDA API for: {detected_text}")
+            
+            # First try USDA API
+            if self.usda_api_key:
+                candidates = self._search_usda_api(detected_text, max_candidates)
+                if candidates:
+                    logger.info(f"Found {len(candidates)} candidates from USDA API")
+                    return candidates
+            
+            # Fallback to mock data
+            logger.info("Falling back to mock product data")
+            return self._search_mock_products(detected_text, max_candidates)
+            
+        except Exception as e:
+            logger.error(f"Error in find_product_candidates: {str(e)}")
+            # Always return something, even if it's empty
+            return []
+
     def find_candidates(self, detected_text: str, max_candidates: int = 3) -> List[Dict[str, Any]]:
         """
         Find product candidates that match the detected text
@@ -215,3 +279,255 @@ class ProductMatcher:
         
         results.sort(key=lambda x: x["relevance_score"], reverse=True)
         return results
+    
+    def _get_usda_api_key(self) -> Optional[str]:
+        """
+        Get USDA API key from environment variable or AWS Secrets Manager.
+        
+        Returns:
+            USDA API key string or None if not found
+        """
+        # First, try environment variable (for local development)
+        api_key = os.getenv('USDA_API_KEY')
+        if api_key:
+            logger.info("Using USDA API key from environment variable")
+            return api_key
+        
+        # Next, try AWS Secrets Manager (for production)
+        secret_name = os.getenv('USDA_SECRET_NAME', 'pantrypal/fdc_secret')
+        try:
+            secrets_client = boto3.client('secretsmanager')
+            response = secrets_client.get_secret_value(SecretId=secret_name)
+            secret_data = json.loads(response['SecretString'])
+            
+            # Support multiple formats: {"fdc_api_key": "xxx"} or {"api_key": "xxx"} or {"USDA_API_KEY": "xxx"}
+            api_key = secret_data.get('fdc_api_key') or secret_data.get('api_key') or secret_data.get('USDA_API_KEY')
+            if api_key:
+                logger.info(f"Using USDA API key from AWS Secrets Manager: {secret_name}")
+                return api_key
+            else:
+                logger.warning(f"USDA API key not found in secret {secret_name}")
+                
+        except Exception as e:
+            logger.info(f"Could not retrieve USDA API key from Secrets Manager: {str(e)}")
+        
+        logger.info("No USDA API key found, using mock mode")
+        return None
+    
+    def _search_usda_api(self, query: str, max_results: int = 3) -> List[MatchedCandidate]:
+        """
+        Search USDA FoodData Central API for food products
+        
+        Args:
+            query: Search query text
+            max_results: Maximum number of results to return
+            
+        Returns:
+            List of MatchedCandidate objects
+            
+        Raises:
+            Exception: If API call fails
+        """
+        try:
+            # Prepare API request
+            url = f"{self.usda_base_url}/foods/search"
+            params = {
+                'api_key': self.usda_api_key,
+                'query': query,
+                'pageSize': max_results,
+                'dataType': ['Branded', 'Survey (FNDDS)'],  # Focus on branded and survey foods
+                'sortBy': 'dataType.keyword',
+                'sortOrder': 'asc'
+            }
+            
+            logger.info(f"Making USDA API request: {url}")
+            response = requests.get(url, params=params, timeout=10)
+            response.raise_for_status()
+            
+            data = response.json()
+            
+            if 'foods' not in data:
+                logger.warning("No foods found in USDA API response")
+                return []
+            
+            candidates = []
+            for food_item in data['foods'][:max_results]:
+                candidate = self._parse_usda_food_item(food_item, query)
+                if candidate:
+                    candidates.append(candidate)
+            
+            logger.info(f"Successfully parsed {len(candidates)} USDA candidates")
+            return candidates
+            
+        except requests.RequestException as e:
+            logger.error(f"USDA API request failed: {str(e)}")
+            raise Exception(f"USDA API call failed: {str(e)}")
+        except Exception as e:
+            logger.error(f"Error processing USDA API response: {str(e)}")
+            raise Exception(f"USDA API processing failed: {str(e)}")
+    
+    def _parse_usda_food_item(self, food_item: Dict[str, Any], original_query: str) -> Optional[MatchedCandidate]:
+        """
+        Parse a USDA food item into a MatchedCandidate
+        
+        Args:
+            food_item: Raw food item from USDA API
+            original_query: Original search query for confidence calculation
+            
+        Returns:
+            MatchedCandidate object or None if parsing fails
+        """
+        try:
+            # Extract basic information
+            fdc_id = str(food_item.get('fdcId', ''))
+            description = food_item.get('description', '')
+            
+            # Parse brand name (usually at the beginning of description for branded foods)
+            brand = self._extract_brand_name(description, food_item.get('brandOwner', ''))
+            
+            # Parse product name (remove brand from description)
+            product_name = self._clean_product_name(description, brand)
+            
+            # Determine category
+            category = self._categorize_food_item(food_item)
+            
+            # Extract size/serving information
+            size = self._extract_size_info(food_item)
+            
+            # Calculate confidence based on query match
+            confidence = self._calculate_usda_confidence(original_query, description, brand)
+            
+            candidate = MatchedCandidate(
+                product_id=f"usda_{fdc_id}",
+                name=product_name,
+                brand=brand,
+                category=category,
+                size=size,
+                confidence=confidence,
+                source="usda"
+            )
+            
+            return candidate
+            
+        except Exception as e:
+            logger.warning(f"Failed to parse USDA food item: {str(e)}")
+            return None
+    
+    def _extract_brand_name(self, description: str, brand_owner: str) -> str:
+        """Extract brand name from food description or brand owner field"""
+        # Use brand owner if available
+        if brand_owner and brand_owner.strip():
+            return brand_owner.strip()
+        
+        # Try to extract brand from description (usually first word or phrase)
+        description_parts = description.split(',')
+        if description_parts:
+            potential_brand = description_parts[0].split()[0] if description_parts[0].split() else ""
+            # Common brand name patterns
+            if len(potential_brand) > 1 and potential_brand.isupper():
+                return potential_brand
+        
+        return "Generic"
+    
+    def _clean_product_name(self, description: str, brand: str) -> str:
+        """Clean product name by removing brand and extra info"""
+        name = description
+        
+        # Remove brand from beginning if present
+        if brand and brand != "Generic":
+            name = name.replace(brand, "", 1).strip()
+        
+        # Remove common prefixes and clean up
+        name = re.sub(r'^[,\s]*', '', name)  # Remove leading commas/spaces
+        name = re.sub(r'\s+', ' ', name)     # Normalize whitespace
+        
+        return name.strip() if name.strip() else description
+    
+    def _categorize_food_item(self, food_item: Dict[str, Any]) -> str:
+        """Categorize food item based on USDA data"""
+        # Try to use foodCategory if available
+        if 'foodCategory' in food_item:
+            return food_item['foodCategory'].lower()
+        
+        # Fallback categorization based on description
+        description = food_item.get('description', '').lower()
+        
+        if any(word in description for word in ['milk', 'cheese', 'yogurt', 'butter']):
+            return 'dairy'
+        elif any(word in description for word in ['bread', 'bagel', 'muffin', 'cake']):
+            return 'bakery'
+        elif any(word in description for word in ['apple', 'banana', 'orange', 'fruit']):
+            return 'produce'
+        elif any(word in description for word in ['water', 'juice', 'soda', 'coffee']):
+            return 'beverages'
+        elif any(word in description for word in ['chicken', 'beef', 'pork', 'fish']):
+            return 'meat'
+        else:
+            return 'other'
+    
+    def _extract_size_info(self, food_item: Dict[str, Any]) -> Optional[str]:
+        """Extract size/serving information from USDA food item"""
+        # Try to get household serving info
+        if 'householdServingFullText' in food_item:
+            return food_item['householdServingFullText']
+        
+        # Try to get serving size
+        if 'servingSize' in food_item and 'servingSizeUnit' in food_item:
+            size = food_item['servingSize']
+            unit = food_item['servingSizeUnit']
+            return f"{size} {unit}"
+        
+        return None
+    
+    def _calculate_usda_confidence(self, query: str, description: str, brand: str) -> float:
+        """Calculate confidence score for USDA match"""
+        query_lower = query.lower()
+        description_lower = description.lower()
+        brand_lower = brand.lower()
+        
+        score = 0.0
+        
+        # Exact phrase match in description (high weight)
+        if query_lower in description_lower:
+            score += 0.4
+        
+        # Brand match
+        if brand_lower != "generic" and brand_lower in query_lower:
+            score += 0.3
+        
+        # Word overlap
+        query_words = set(query_lower.split())
+        desc_words = set(description_lower.split())
+        word_overlap = len(query_words.intersection(desc_words)) / len(query_words)
+        score += word_overlap * 0.3
+        
+        return min(score, 1.0)  # Cap at 1.0
+    
+    def _search_mock_products(self, detected_text: str, max_candidates: int = 3) -> List[MatchedCandidate]:
+        """
+        Search mock products and return as MatchedCandidate objects
+        
+        Args:
+            detected_text: Search query
+            max_candidates: Maximum results to return
+            
+        Returns:
+            List of MatchedCandidate objects
+        """
+        # Use existing mock product search logic
+        mock_results = self.find_candidates(detected_text, max_candidates)
+        
+        candidates = []
+        for result in mock_results:
+            candidate = MatchedCandidate(
+                product_id=result.get('product_id', ''),
+                name=result.get('name', ''),
+                brand=result.get('brand', ''),
+                category=result.get('category', ''),
+                size=result.get('size'),
+                confidence=result.get('confidence', 0.0),
+                source="mock"
+            )
+            candidates.append(candidate)
+        
+        return candidates

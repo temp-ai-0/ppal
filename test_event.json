@@ -1,0 +1,8 @@
+{
+  "httpMethod": "POST",
+  "path": "/sessions",
+  "body": "{\"user_id\": \"test_user_123\", \"image_url\": \"test_image.jpg\"}",
+  "headers": {
+    "Content-Type": "application/json"
+  }
+}

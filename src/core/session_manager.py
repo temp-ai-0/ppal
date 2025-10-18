@@ -1,7 +1,11 @@
 import os
 import boto3
-from typing import Dict, Any, List, Optional
+from decimal import Decimal
+from typing import Dict, Any, List, Optional, Union
 from datetime import datetime, timedelta
+from aws_lambda_powertools import Logger
+
+logger = Logger()
 
 class SessionManager:
     def __init__(self):
@@ -60,41 +64,51 @@ class SessionManager:
             return False
     
     def update_session_detected_items(self, session_id: str, detected_items: List[Dict[str, Any]]) -> bool:
-        """Update the detected items for a session"""
+        """Update the detected items for a session with DynamoDB-compatible data"""
         try:
             if not self.table:
                 raise Exception("DynamoDB table not configured")
+            
+            # Convert detected items to DynamoDB-compatible format
+            dynamodb_items = self._convert_to_dynamodb_format(detected_items)
+            
+            logger.info(f"Updating detected items for session {session_id}: {len(dynamodb_items)} items")
             
             self.table.update_item(
                 Key={'session_id': session_id},
                 UpdateExpression='SET detected_items = :items, updated_at = :updated_at',
                 ExpressionAttributeValues={
-                    ':items': detected_items,
+                    ':items': dynamodb_items,
                     ':updated_at': datetime.utcnow().isoformat()
                 }
             )
             return True
         except Exception as e:
-            print(f"Error updating detected items for session {session_id}: {str(e)}")
+            logger.error(f"Error updating detected items for session {session_id}: {str(e)}")
             return False
     
     def update_session_confirmed_items(self, session_id: str, confirmed_items: List[Dict[str, Any]]) -> bool:
-        """Update the confirmed items for a session"""
+        """Update the confirmed items for a session with DynamoDB-compatible data"""
         try:
             if not self.table:
                 raise Exception("DynamoDB table not configured")
+            
+            # Convert confirmed items to DynamoDB-compatible format
+            dynamodb_items = self._convert_to_dynamodb_format(confirmed_items)
+            
+            logger.info(f"Updating confirmed items for session {session_id}: {len(dynamodb_items)} items")
             
             self.table.update_item(
                 Key={'session_id': session_id},
                 UpdateExpression='SET confirmed_items = :items, updated_at = :updated_at',
                 ExpressionAttributeValues={
-                    ':items': confirmed_items,
+                    ':items': dynamodb_items,
                     ':updated_at': datetime.utcnow().isoformat()
                 }
             )
             return True
         except Exception as e:
-            print(f"Error updating confirmed items for session {session_id}: {str(e)}")
+            logger.error(f"Error updating confirmed items for session {session_id}: {str(e)}")
             return False
     
     def generate_presigned_upload_url(self, object_key: str, expiration: int = 3600) -> str:
@@ -127,5 +141,40 @@ class SessionManager:
             )
             return url
         except Exception as e:
-            print(f"Error generating image URL: {str(e)}")
+            logger.error(f"Error generating image URL: {str(e)}")
             return f"https://{self.s3_bucket}.s3.amazonaws.com/{object_key}"
+    
+    def _convert_to_dynamodb_format(self, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Convert items to DynamoDB-compatible format by converting floats to Decimals.
+        
+        Args:
+            items: List of items with potentially float values
+            
+        Returns:
+            List of items with float values converted to Decimal
+        """
+        def convert_floats_to_decimals(obj):
+            """Recursively convert float values to Decimal for DynamoDB compatibility."""
+            if isinstance(obj, dict):
+                return {key: convert_floats_to_decimals(value) for key, value in obj.items()}
+            elif isinstance(obj, list):
+                return [convert_floats_to_decimals(item) for item in obj]
+            elif isinstance(obj, float):
+                return Decimal(str(obj))
+            else:
+                return obj
+        
+        try:
+            converted_items = []
+            for item in items:
+                converted_item = convert_floats_to_decimals(item)
+                converted_items.append(converted_item)
+            
+            logger.info(f"Converted {len(converted_items)} items to DynamoDB format")
+            return converted_items
+            
+        except Exception as e:
+            logger.error(f"Error converting items to DynamoDB format: {str(e)}")
+            # Return original items as fallback
+            return items
