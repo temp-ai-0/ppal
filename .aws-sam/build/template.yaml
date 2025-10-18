@@ -1,0 +1,109 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: PantryPal Serverless Monolith - POC for VLM-powered pantry detection
+  using Magnum
+Parameters:
+  OpenAISecretName:
+    Type: String
+    Default: pantrypal/openai-api-key
+    Description: Name of the AWS Secrets Manager secret containing the OpenAI API
+      key
+  USDASecretName:
+    Type: String
+    Default: pantrypal/fdc_secret
+    Description: Name of the AWS Secrets Manager secret containing the USDA FoodData
+      Central API key
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: python3.9
+Resources:
+  ImageStorageBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName:
+        Fn::Sub: ${AWS::StackName}-image-storage
+      CorsConfiguration:
+        CorsRules:
+        - AllowedHeaders:
+          - '*'
+          AllowedMethods:
+          - GET
+          - PUT
+          - POST
+          AllowedOrigins:
+          - '*'
+          MaxAge: 3000
+  IngestionSessionTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: ${AWS::StackName}-ingestion-sessions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: session_id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: session_id
+        KeyType: HASH
+  PantryPalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName:
+        Fn::Sub: ${AWS::StackName}-api
+      CodeUri: PantryPalFunction
+      Handler: app.handler
+      Timeout: 900
+      MemorySize: 1024
+      Environment:
+        Variables:
+          INGESTION_SESSION_TABLE:
+            Ref: IngestionSessionTable
+          IMAGE_STORAGE_BUCKET:
+            Ref: ImageStorageBucket
+          OPENAI_SECRET_NAME:
+            Ref: OpenAISecretName
+          USDA_SECRET_NAME:
+            Ref: USDASecretName
+      Policies:
+      - DynamoDBCrudPolicy:
+          TableName:
+            Ref: IngestionSessionTable
+      - S3CrudPolicy:
+          BucketName:
+            Ref: ImageStorageBucket
+      - Statement:
+        - Sid: SecretsManagerGetSecret
+          Effect: Allow
+          Action:
+          - secretsmanager:GetSecretValue
+          Resource:
+          - Fn::Sub: arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${OpenAISecretName}*
+          - Fn::Sub: arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${USDASecretName}*
+      Events:
+        ApiEvent:
+          Type: Api
+          Properties:
+            Path: /{proxy+}
+            Method: ANY
+        RootEvent:
+          Type: Api
+          Properties:
+            Path: /
+            Method: ANY
+    Metadata:
+      SamResourceId: PantryPalFunction
+Outputs:
+  PantryPalApi:
+    Description: API Gateway endpoint URL for PantryPal
+    Value:
+      Fn::Sub: https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/
+  ImageStorageBucket:
+    Description: S3 bucket for image storage
+    Value:
+      Ref: ImageStorageBucket
+  IngestionSessionTable:
+    Description: DynamoDB table for ingestion sessions
+    Value:
+      Ref: IngestionSessionTable
